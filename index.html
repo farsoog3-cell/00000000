@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>استوديو الحركة</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#232323;color:#ddd;font:14px system-ui,sans-serif;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+header{background:#303030;padding:8px 12px;display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #111}
+#status{color:#ffaa44;font-size:12px}
+#view{flex:1;position:relative;min-height:0;touch-action:none}
+#view canvas.gl{display:block;width:100%;height:100%}
+#cam{position:absolute;top:8px;left:8px;width:34%;max-width:220px;border:2px solid #e87d0d;border-radius:8px;overflow:hidden;display:none;background:#000}
+#cam video{width:100%;display:block}
+#cam canvas{position:absolute;inset:0;width:100%;height:100%}
+#count{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font-size:110px;font-weight:700;color:#fff;text-shadow:0 0 20px #000;pointer-events:none}
+#panel{background:#303030;padding:8px;border-top:1px solid #111;max-height:46%;overflow-y:auto}
+.row{display:flex;gap:6px;margin-bottom:6px;align-items:center;flex-wrap:wrap}
+button,select,label.btn{background:#545454;color:#fff;border:0;border-radius:6px;padding:10px;font:inherit;cursor:pointer;flex:1;text-align:center;white-space:nowrap}
+button:disabled{opacity:.4}
+button.on{background:#e87d0d}
+#recBtn.on{background:#d33}
+input[type=range]{flex:1;accent-color:#e87d0d;min-width:80px}
+#time{font-variant-numeric:tabular-nums;direction:ltr;min-width:90px;text-align:center}
+.clip{display:flex;gap:6px;margin-top:6px}
+.clip button{flex:0 0 auto}
+.clip button:first-child{flex:1;text-align:right}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<header><b>🎬 استوديو الحركة</b><span id="status">جاهز</span></header>
+<div id="view">
+  <div id="cam"><video playsinline muted></video><canvas></canvas></div>
+  <div id="count"></div>
+</div>
+<div id="panel">
+  <div class="row">
+    <button id="camBtn">📷 تشغيل الكاميرا</button>
+    <button id="flipBtn">🔄 تبديل</button>
+    <button id="recBtn" disabled>⏺ تسجيل</button>
+  </div>
+  <div class="row">
+    <button id="playBtn" disabled>▶ تشغيل</button>
+    <input type="range" id="seek" min="0" max="1000" value="0">
+    <span id="time">0.0 / 0.0</span>
+  </div>
+  <div class="row">
+    <select id="speed"><option value="0.5">سرعة 0.5×</option><option value="1" selected>سرعة 1×</option><option value="2">سرعة 2×</option></select>
+    <button id="mirrorBtn">🪞 مرآة</button>
+    <button id="viewBtn">🎯 ضبط المنظر</button>
+  </div>
+  <div class="row"><span>تنعيم</span><input type="range" id="smooth" min="0" max="90" value="50"></div>
+  <div class="row">
+    <button id="bvhBtn" disabled>⬇ Blender (BVH)</button>
+    <button id="vidBtn" disabled>⬇ فيديو</button>
+    <button id="jsonBtn" disabled>⬇ JSON</button>
+    <label class="btn">⬆ استيراد<input type="file" id="importFile" accept=".json" hidden></label>
+  </div>
+  <div id="clips"></div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const $ = id => document.getElementById(id);
+const status = t => $('status').textContent = t;
+const V = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
+
+/* ---------- المشهد ---------- */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x393939);
+const camera = new THREE.PerspectiveCamera(45,1,.05,100);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.domElement.className = 'gl';
+$('view').prepend(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+function resetView(){ camera.position.set(0,1.3,3.6); controls.target.set(0,.9,0); controls.update(); }
+resetView();
+new ResizeObserver(()=>{
+  const w=$('view').clientWidth, h=$('view').clientHeight;
+  renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+}).observe($('view'));
+scene.add(new THREE.HemisphereLight(0xffffff,0x333344,2));
+const sun = new THREE.DirectionalLight(0xffffff,1.5); sun.position.set(2,4,3); scene.add(sun);
+scene.add(new THREE.GridHelper(10,20,0x777777,0x4d4d4d));
+const axis = (a,b,c)=>scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([a,b]),new THREE.LineBasicMaterial({color:c})));
+axis(V(-5,.002,0),V(5,.002,0),0xdd4455); axis(V(0,.002,-5),V(0,.002,5),0x6699dd);
+
+/* ---------- المفاصل ---------- */
+const NAMES=['Hips','Spine','Chest','Neck','Head','LeftArm','LeftForeArm','LeftHand','LeftFingers','RightArm','RightForeArm','RightHand','RightFingers','LeftUpLeg','LeftLeg','LeftFoot','LeftToe','RightUpLeg','RightLeg','RightFoot','RightToe','Nose'];
+const PARENT=[-1,0,1,2,3,2,5,6,7,2,9,10,11,0,13,14,15,0,17,18,19,4];
+const DEFAULT=[[0,.95,0],[0,1.2,0],[0,1.45,0],[0,1.45,0],[0,1.65,0],
+[.19,1.45,0],[.45,1.3,0],[.68,1.14,0],[.76,1.09,0],
+[-.19,1.45,0],[-.45,1.3,0],[-.68,1.14,0],[-.76,1.09,0],
+[.11,.95,0],[.12,.52,0],[.13,.09,0],[.13,.03,.15],
+[-.11,.95,0],[-.12,.52,0],[-.13,.09,0],[-.13,.03,.15],
+[0,1.63,.12]].map(a=>V(...a));
+let pose = DEFAULT.map(v=>v.clone());
+
+/* ---------- الشخصية ---------- */
+const mat = c => new THREE.MeshStandardMaterial({color:c,roughness:.55,metalness:.1});
+const skin=mat(0xc9c9c9), leftM=mat(0xe87d0d), rightM=mat(0x4a90d9), dark=mat(0x222222);
+function add(geo,m){ const o=new THREE.Mesh(geo,m); scene.add(o); return o; }
+const limbs=[[2,5,.045,leftM],[5,6,.055,leftM],[6,7,.042,leftM],[7,8,.028,skin],
+[2,9,.045,rightM],[9,10,.055,rightM],[10,11,.042,rightM],[11,12,.028,skin],
+[13,14,.078,leftM],[14,15,.056,leftM],[15,16,.038,skin],
+[17,18,.078,rightM],[18,19,.056,rightM],[19,20,.038,skin],[2,4,.045,skin],[1,2,.05,skin],[0,1,.05,skin]]
+.map(([a,b,r,m])=>({a,b,mesh:add(new THREE.CylinderGeometry(r*.8,r,1,16),m)}));
+const balls=[5,6,7,9,10,11,13,14,15,17,18,19].map(i=>({i,mesh:add(new THREE.SphereGeometry(i>12?.066:.048,16,12),dark)}));
+const chest=add(new THREE.SphereGeometry(.5,24,16),skin);
+const pelvis=add(new THREE.SphereGeometry(.5,24,16),mat(0x777777));
+const head=add(new THREE.SphereGeometry(.12,24,18),skin);
+head.scale.set(.9,1.1,.95);
+for(const x of [-.04,.04]){ const e=new THREE.Mesh(new THREE.SphereGeometry(.018,10,8),dark); e.position.set(x,.015,.112); head.add(e); }
+
+const UP=V(0,1,0);
+function basis(side,up){ // دوران من محور الجانب ومحور الأعلى
+  const y=up.clone().normalize();
+  const x=side.clone().addScaledVector(y,-side.dot(y)).normalize();
+  if(x.lengthSq()<.5) return new THREE.Quaternion();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,V().crossVectors(x,y)));
+}
+const sub=(p,a,b)=>p[a].clone().sub(p[b]);
+function draw(p){
+  for(const l of limbs){
+    const d=sub(p,l.b,l.a), len=d.length();
+    l.mesh.position.copy(p[l.a]).addScaledVector(d,.5);
+    l.mesh.scale.y=Math.max(len,.001);
+    if(len>.001) l.mesh.quaternion.setFromUnitVectors(UP,d.divideScalar(len));
+  }
+  for(const b of balls) b.mesh.position.copy(p[b.i]);
+  const torso=sub(p,2,0);
+  chest.position.copy(p[0]).addScaledVector(torso,.7);
+  chest.quaternion.copy(basis(sub(p,5,9),torso));
+  chest.scale.set(p[5].distanceTo(p[9])*.95,torso.length()*.65,.21);
+  pelvis.position.copy(p[0]);
+  pelvis.quaternion.copy(basis(sub(p,13,17),torso));
+  pelvis.scale.set(p[13].distanceTo(p[17])*1.45,.2,.18);
+  head.position.copy(p[4]);
+  const fwd=sub(p,21,4).normalize();
+  const side=sub(p,5,9).addScaledVector(fwd,-sub(p,5,9).dot(fwd)).normalize();
+  head.quaternion.copy(basis(side,V().crossVectors(fwd,side)));
+}
+
+/* ---------- الكاميرا وتتبّع الحركة ---------- */
+const video=document.querySelector('video'), overlay=document.querySelector('#cam canvas'), octx=overlay.getContext('2d');
+let landmarker=null, stream=null, facing='environment', mirror=false, lastVideoTime=-1;
+
+async function loadModel(){
+  if(landmarker) return;
+  status('جاري تحميل نموذج التتبّع…');
+  const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+  const {FilesetResolver,PoseLandmarker}=await import(base+'/vision_bundle.mjs');
+  const files=await FilesetResolver.forVisionTasks(base+'/wasm');
+  const opts=delegate=>({baseOptions:{delegate,modelAssetPath:'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task'},runningMode:'VIDEO',numPoses:1});
+  try{ landmarker=await PoseLandmarker.createFromOptions(files,opts('GPU')); }
+  catch{ landmarker=await PoseLandmarker.createFromOptions(files,opts('CPU')); }
+}
+async function startCamera(){
+  if(!navigator.mediaDevices?.getUserMedia) throw new Error('الكاميرا تحتاج فتح الصفحة برابط https');
+  stopCamera();
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:640},height:{ideal:480}}});
+  video.srcObject=stream; await video.play();
+  $('cam').style.display='block';
+}
+function stopCamera(){ stream?.getTracks().forEach(t=>t.stop()); stream=null; $('cam').style.display='none'; }
+function cameraOff(){
+  if(recording) stopRecording();
+  cancelCountdown(); stopCamera();
+  $('camBtn').textContent='📷 تشغيل الكاميرا'; $('camBtn').classList.remove('on'); $('recBtn').disabled=true; status('الكاميرا متوقفة');
+}
+$('camBtn').onclick=async()=>{
+  if(stream) return cameraOff();
+  $('camBtn').disabled=true;
+  try{
+    stopPlayback(); await startCamera(); await loadModel();
+    $('camBtn').textContent='⏹ إيقاف الكاميرا'; $('camBtn').classList.add('on'); $('recBtn').disabled=false;
+    status('قف بحيث يظهر جسمك كاملاً');
+  }catch(e){ stopCamera(); status('خطأ: '+(e.name==='NotAllowedError'?'اسمح باستخدام الكاميرا':e.message||'تعذّر التحميل، تأكد من الإنترنت')); }
+  $('camBtn').disabled=false;
+};
+$('flipBtn').onclick=async()=>{
+  facing=facing==='environment'?'user':'environment';
+  if(stream) try{ await startCamera(); }catch(e){ cameraOff(); status('خطأ: '+e.message); }
+  status(facing==='user'?'الكاميرا الأمامية':'الكاميرا الخلفية');
+};
+$('mirrorBtn').onclick=e=>{ mirror=!mirror; e.target.classList.toggle('on',mirror); };
+$('viewBtn').onclick=resetView;
+
+function retarget(img,world){
+  const vis=i=>(world[i].visibility??1)>.5;
+  const w=i=>V(world[i].x,-world[i].y,-world[i].z);
+  const mid=(a,b)=>w(a).add(w(b)).multiplyScalar(.5);
+  if(![11,12,23,24].every(vis)){ status('أظهر الكتفين والوركين للكاميرا'); return; }
+  const hips=mid(23,24), neck=mid(11,12);
+  const map={5:11,6:13,7:15,8:19,9:12,10:14,11:16,12:20,13:23,14:25,15:27,16:31,17:24,18:26,19:28,20:32,21:0};
+  const raw=[hips,hips.clone().lerp(neck,.5),neck,neck.clone(),mid(7,8)];
+  for(let i=5;i<22;i++) raw[i]=w(map[i]);
+  // المفصل غير الظاهر يحتفظ بوضعه السابق بالنسبة للمفصل الأب
+  for(let i=1;i<22;i++) if(map[i]!==undefined && !vis(map[i])) raw[i]=raw[PARENT[i]].clone().add(sub(pose,i,PARENT[i]));
+  // الأرض: أخفض قدم على الشبكة. الحركة الجانبية: من موقع الورك في الصورة
+  const ground=Math.min(raw[15].y,raw[16].y,raw[19].y,raw[20].y)-.04;
+  const px=i=>[img[i].x*video.videoWidth,img[i].y*video.videoHeight];
+  const m2=(a,b)=>[(px(a)[0]+px(b)[0])/2,(px(a)[1]+px(b)[1])/2];
+  const h2=m2(23,24), n2=m2(11,12);
+  const scale=hips.distanceTo(neck)/Math.max(Math.hypot(h2[0]-n2[0],h2[1]-n2[1]),1);
+  const tx=THREE.MathUtils.clamp((h2[0]-video.videoWidth/2)*scale,-2,2);
+  for(const v of raw){ v.x+=tx; v.y-=ground; }
+  if(mirror){
+    for(const v of raw) v.x=-v.x;
+    for(const [a,b] of [[5,9],[6,10],[7,11],[8,12],[13,17],[14,18],[15,19],[16,20]]) [raw[a],raw[b]]=[raw[b],raw[a]];
+  }
+  const k=1-$('smooth').value/100;
+  pose.forEach((v,i)=>v.lerp(raw[i],k));
+  if(!recording && !counting) status('يتم التتبّع ✓');
+}
+const BONES2D=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,31],[28,32]];
+function track(){
+  if(!stream||!landmarker||video.readyState<2||video.currentTime===lastVideoTime) return false;
+  lastVideoTime=video.currentTime;
+  const res=landmarker.detectForVideo(video,performance.now());
+  if(overlay.width!==video.videoWidth){ overlay.width=video.videoWidth; overlay.height=video.videoHeight; }
+  octx.clearRect(0,0,overlay.width,overlay.height);
+  const img=res.landmarks?.[0];
+  if(!img){ status('لا يوجد شخص في الصورة'); return true; }
+  octx.strokeStyle='#0f8'; octx.lineWidth=5; octx.beginPath();
+  for(const [a,b] of BONES2D){ octx.moveTo(img[a].x*overlay.width,img[a].y*overlay.height); octx.lineTo(img[b].x*overlay.width,img[b].y*overlay.height); }
+  octx.stroke();
+  retarget(img,res.worldLandmarks[0]);
+  return true;
+}
+
+/* ---------- التسجيل ---------- */
+let recording=false, counting=0, frames=[], recStart=0, clips=[], current=null;
+function cancelCountdown(){ clearInterval(counting); counting=0; $('count').style.display='none'; $('recBtn').classList.remove('on'); $('recBtn').textContent='⏺ تسجيل'; }
+$('recBtn').onclick=()=>{
+  if(recording) return stopRecording();
+  if(counting) return cancelCountdown();
+  stopPlayback();
+  let n=5; const c=$('count'); c.style.display='flex'; c.textContent=n;
+  $('recBtn').classList.add('on'); $('recBtn').textContent='✖ إلغاء';
+  counting=setInterval(()=>{
+    if(--n){ c.textContent=n; return; }
+    cancelCountdown(); recording=true; frames=[]; recStart=performance.now();
+    $('recBtn').classList.add('on'); $('recBtn').textContent='⏹ إنهاء';
+  },1000);
+};
+function stopRecording(){
+  recording=false; $('recBtn').classList.remove('on'); $('recBtn').textContent='⏺ تسجيل';
+  if(frames.length<2) return status('التسجيل قصير جداً');
+  const clip={name:'حركة '+new Date().toLocaleString('ar-EG-u-nu-latn'),frames};
+  clips.push(clip); select(clip); save(); status('تم الحفظ ✓ اضغط تشغيل');
+}
+function save(){
+  try{ localStorage.setItem('mocapClips',JSON.stringify(clips)); }
+  catch{ status('ذاكرة المتصفح ممتلئة: نزّل JSON'); }
+}
+function renderClips(){
+  $('clips').replaceChildren(...clips.map(c=>{
+    const row=document.createElement('div'); row.className='clip';
+    const a=document.createElement('button'); a.textContent=c.name+' ('+dur(c).toFixed(1)+' ث)';
+    a.className=c===current?'on':''; a.onclick=()=>{ select(c); play(); };
+    const d=document.createElement('button'); d.textContent='🗑';
+    d.onclick=()=>{ if(!confirm('حذف هذا التسجيل؟'))return; clips=clips.filter(x=>x!==c); if(current===c) select(clips.at(-1)||null); save(); renderClips(); };
+    row.append(a,d); return row;
+  }));
+}
+
+/* ---------- التشغيل ---------- */
+let playing=false, playT=0, exporting=null;
+const dur=c=>c.frames.at(-1).t;
+function select(c){
+  stopPlayback(); current=c; playT=0;
+  for(const id of ['playBtn','bvhBtn','vidBtn','jsonBtn']) $(id).disabled=!c;
+  if(c) show(0); renderClips(); ui();
+}
+function sample(c,t){
+  const f=c.frames; let i=1;
+  while(i<f.length-1 && f[i].t<t) i++;
+  const a=f[i-1], b=f[i], k=THREE.MathUtils.clamp((t-a.t)/Math.max(b.t-a.t,1e-6),0,1);
+  return DEFAULT.map((_,j)=>V().fromArray(a.p,j*3).lerp(V().fromArray(b.p,j*3),k));
+}
+function show(t){ pose=sample(current,t); }
+function ui(){
+  const d=current?dur(current):0;
+  $('time').textContent=playT.toFixed(1)+' / '+d.toFixed(1);
+  $('seek').value=d?playT/d*1000:0;
+}
+function play(){ if(!current)return; if(stream) cameraOff(); playing=true; $('playBtn').textContent='⏸ إيقاف'; $('playBtn').classList.add('on'); }
+function stopPlayback(){ playing=false; $('playBtn').textContent='▶ تشغيل'; $('playBtn').classList.remove('on'); if(exporting?.state==='recording') exporting.stop(); }
+$('playBtn').onclick=()=>playing?stopPlayback():play();
+$('seek').oninput=e=>{ if(!current)return; stopPlayback(); if(stream) cameraOff(); playT=e.target.value/1000*dur(current); show(playT); ui(); };
+
+/* ---------- التصدير ---------- */
+function download(blob,name){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+$('jsonBtn').onclick=()=>download(new Blob([JSON.stringify(current)],{type:'application/json'}),'animation.json');
+$('importFile').onchange=async e=>{
+  try{
+    const c=JSON.parse(await e.target.files[0].text());
+    if(!(c.frames?.length>1) || !c.frames.every(f=>Number.isFinite(f.t) && f.p?.length===66)) throw 0;
+    c.name=String(c.name||'مستورد'); clips.push(c); select(c); save(); status('تم الاستيراد ✓');
+  }catch{ status('ملف غير صالح'); }
+  e.target.value='';
+};
+$('vidBtn').onclick=()=>{
+  if(!window.MediaRecorder || !renderer.domElement.captureStream) return status('متصفحك لا يدعم تصدير الفيديو');
+  stopPlayback(); if(stream) cameraOff();
+  const type=['video/mp4','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+  const chunks=[]; exporting=new MediaRecorder(renderer.domElement.captureStream(30),type?{mimeType:type}:{});
+  exporting.ondataavailable=e=>chunks.push(e.data);
+  exporting.onstop=()=>{ const t=exporting.mimeType; download(new Blob(chunks,{type:t}),'animation.'+(t.includes('mp4')?'mp4':'webm')); status('تم تصدير الفيديو ✓'); };
+  playT=0; exporting.start(); play(); status('جاري تصدير الفيديو…');
+};
+
+/* BVH: يحوّل مواضع المفاصل إلى دورانات يفهمها Blender */
+$('bvhBtn').onclick=()=>{
+  const N=21, fps=30, total=Math.floor(dur(current)*fps)+1;
+  const kids=i=>PARENT.slice(0,N).map((p,j)=>p===i?j:-1).filter(j=>j>=0);
+  const first=sample(current,0);
+  const DIR=[[0,0,0],[0,1,0],[0,1,0],[0,0,0],[0,1,0],
+    [1,0,0],[1,0,0],[1,0,0],[1,0,0],[-1,0,0],[-1,0,0],[-1,0,0],[-1,0,0],
+    [1,0,0],[0,-1,0],[0,-1,0],[0,0,1],[-1,0,0],[0,-1,0],[0,-1,0],[0,0,1]].map(a=>V(...a));
+  const offset=DIR.map((d,i)=>i?d.clone().multiplyScalar(first[i].distanceTo(first[PARENT[i]])*100):V());
+  const f=v=>v.toFixed(4), order=[];
+  let out='HIERARCHY\n';
+  (function node(i,tab){
+    order.push(i);
+    out+=`${tab}${i?'JOINT':'ROOT'} ${NAMES[i]}\n${tab}{\n${tab}  OFFSET ${offset[i].toArray().map(f).join(' ')}\n`;
+    out+=`${tab}  CHANNELS ${i?'3':'6 Xposition Yposition Zposition'} Zrotation Xrotation Yrotation\n`;
+    const k=kids(i);
+    if(k.length) k.forEach(j=>node(j,tab+'  '));
+    else out+=`${tab}  End Site\n${tab}  {\n${tab}    OFFSET ${DIR[i].clone().multiplyScalar(5).toArray().map(f).join(' ')}\n${tab}  }\n`;
+    out+=tab+'}\n';
+  })(0,'');
+  out+=`MOTION\nFrames: ${total}\nFrame Time: ${(1/fps).toFixed(6)}\n`;
+  const deg=THREE.MathUtils.radToDeg;
+  for(let n=0;n<total;n++){
+    const p=sample(current,n/fps), G=[], row=p[0].clone().multiplyScalar(100).toArray().map(f);
+    for(const i of order){
+      const parent=i?G[PARENT[i]]:new THREE.Quaternion();
+      let q=parent.clone();
+      if(i===0) q=basis(sub(p,13,17),sub(p,1,0));
+      else if(i===2) q=basis(sub(p,5,9),sub(p,2,1));
+      else if(kids(i).length){
+        const c=kids(i)[0], d=sub(p,c,i);
+        if(d.lengthSq()>1e-8){
+          const rest=DIR[c].clone().applyQuaternion(parent);
+          q=new THREE.Quaternion().setFromUnitVectors(rest,d.normalize()).multiply(parent);
+        }
+      }
+      G[i]=q;
+      const e=new THREE.Euler().setFromQuaternion(parent.clone().invert().multiply(q),'ZXY');
+      row.push(f(deg(e.z)),f(deg(e.x)),f(deg(e.y)));
+    }
+    out+=row.join(' ')+'\n';
+  }
+  download(new Blob([out],{type:'text/plain'}),'animation.bvh');
+};
+
+/* ---------- الحلقة الرئيسية ---------- */
+try{ clips=JSON.parse(localStorage.getItem('mocapClips'))||[]; }catch{}
+if(clips.length) select(clips.at(-1));
+let prev=performance.now();
+renderer.setAnimationLoop(()=>{
+  const now=performance.now(), dt=(now-prev)/1000; prev=now;
+  const fresh=track();
+  if(recording){
+    const t=(now-recStart)/1000;
+    if(fresh) frames.push({t:frames.length?t:0,p:pose.flatMap(v=>v.toArray().map(x=>+x.toFixed(3)))});
+    status('⏺ تسجيل '+t.toFixed(1)+' ث');
+    if(t>=60) stopRecording();
+  }
+  if(playing){
+    const d=dur(current); playT+=dt*$('speed').value;
+    if(playT>=d){
+      if(exporting?.state==='recording'){ playT=d; show(d); stopPlayback(); }
+      else playT=0;
+    }
+    show(playT); ui();
+  }
+  draw(pose); controls.update(); renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
