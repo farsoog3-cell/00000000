@@ -66,11 +66,12 @@ input[type=range]{flex:1;accent-color:#e87d0d;min-width:80px}
   </div>
   <div class="row">
     <button id="faceOnlyBtn">🎭 تقليد الوجه عن قرب</button><button id="calibBtn">📐 معايرة الوجه</button>
+    <button id="faceTrackBtn" class="on">🙂 تتبّع الوجه</button><button id="handsBtn">🖐 تتبّع الأصابع</button><button id="depthBtn">📏 عمق 3D</button>
   </div>
   <div class="row" id="extra">
     <button data-i="1,2">😑 إغماض</button><button data-i="1">😉 غمزة</button><button data-i="0">👄 فتح الفم</button><button data-i="4,5">🤨 رفع الحاجب</button>
   </div>
-  <div class="row"><span>تنعيم</span><input type="range" id="smooth" min="0" max="90" value="35"><button id="fastBtn">⚡ وضع سريع</button></div>
+  <div class="row"><span>تنعيم</span><input type="range" id="smooth" min="0" max="90" value="35"><button id="fastBtn" class="on">⚡ وضع سريع</button></div>
   <div class="row">
     <button id="bvhBtn" disabled>⬇ BVH</button>
     <button id="glbBtn" disabled>⬇ Blender (GLB)</button>
@@ -94,7 +95,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x393939);
 const camera = new THREE.PerspectiveCamera(45,1,.05,100);
 const renderer = new THREE.WebGLRenderer({antialias:true});
-renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setPixelRatio(1);
 renderer.domElement.className = 'gl';
 $('view').prepend(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -407,7 +408,7 @@ $('boneBtn').onclick=e=>{ helper.visible=!helper.visible; e.target.classList.tog
 const video=document.querySelector('video'), overlay=document.querySelector('#cam canvas'), octx=overlay.getContext('2d');
 let landmarker=null, handModel=null, faceModel=null, stream=null, facing='environment', mirror=false, lastVideoTime=-1;
 
-let fast=false, loadedFast=null;
+let fast=true, loadedFast=null, delegateUsed='GPU';
 async function loadModel(){
   if(landmarker&&loadedFast===fast) return;
   const wantFast=fast, kind=wantFast?'lite':'full';
@@ -417,7 +418,7 @@ async function loadModel(){
   const files=await FilesetResolver.forVisionTasks(base+'/wasm');
   const make=async(Task,path,extra)=>{
     const opts=delegate=>({baseOptions:{delegate,modelAssetPath:'https://storage.googleapis.com/mediapipe-models/'+path},...extra});
-    try{ return await Task.createFromOptions(files,opts('GPU')); }catch{ return await Task.createFromOptions(files,opts('CPU')); }
+    try{ return await Task.createFromOptions(files,opts('GPU')); }catch{ delegateUsed='CPU'; return await Task.createFromOptions(files,opts('CPU')); }
   };
   handModel??=await make(HandLandmarker,'hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',{runningMode:'IMAGE',numHands:1,minHandDetectionConfidence:.4});
   faceModel??=await make(FaceLandmarker,'face_landmarker/face_landmarker/float16/1/face_landmarker.task',{runningMode:'IMAGE',numFaces:1,outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.4});
@@ -429,6 +430,9 @@ async function startCamera(){
   stopCamera();
   stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:640},height:{ideal:480}}});
   video.srcObject=stream; await video.play();
+  mirror=facing==='user'; $('mirrorBtn').classList.toggle('on',mirror);
+  $('cam').style.transform=facing==='user'?'scaleX(-1)':'';
+  lastDetect=0; fps=0;
   $('cam').style.display='block';
 }
 function stopCamera(){ stream?.getTracks().forEach(t=>t.stop()); stream=null; $('cam').style.display='none'; }
@@ -495,6 +499,7 @@ function solveBody(img,world,hands,k){
   const seen=i=>(world[i].visibility??1)>.4;
   if(!seen(11)||!seen(12)){ status('أظهر كتفيك للكاميرا'); return false; }
   const w=world.map(conv);
+  if(!deep) for(const v of w) v.z*=.35;
   const sw=(a,b)=>[w[a],w[b]];
   const hasHips=seen(23)&&seen(24);
   const neck=mid(w[11],w[12]);
@@ -564,11 +569,14 @@ const cctx=crop.getContext('2d');
 function cut(cx,cy,size){ cctx.fillStyle='#000'; cctx.fillRect(0,0,256,256); cctx.drawImage(video,cx-size/2,cy-size/2,size,size,0,0,256,256); return crop; }
 const pix=(img,i)=>[img[i].x*video.videoWidth,img[i].y*video.videoHeight];
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
-let turn=0;
 const seenHand={}, lastFace={v:null,q:null,t:0};
+let useHands=false, faceTrack=true, deep=false, lastFaceRun=0, lastHandRun=0, handSide=0, fps=0, lastDetect=0;
 let faceOnly=false, neutral=new Array(12).fill(0), calibrate=false;
 const forced=new Set();
 $('faceOnlyBtn').onclick=e=>{ faceOnly=!faceOnly; e.target.classList.toggle('on',faceOnly); if(faceOnly) $('faceBtn').click(); else resetView(); };
+$('handsBtn').onclick=e=>{ useHands=!useHands; e.target.classList.toggle('on',useHands); };
+$('faceTrackBtn').onclick=e=>{ faceTrack=!faceTrack; e.target.classList.toggle('on',faceTrack); if(!faceTrack){ lastFace.v=null; faceTgt=new Array(12).fill(0); } };
+$('depthBtn').onclick=e=>{ deep=!deep; e.target.classList.toggle('on',deep); };
 $('calibBtn').onclick=()=>{ if(!stream) return status('شغّل الكاميرا أولاً'); calibrate=true; status('انظر للكاميرا بوجه طبيعي…'); };
 for(const btn of $('extra').children) btn.onclick=()=>{
   const on=btn.classList.toggle('on'), ids=btn.dataset.i.split(',').map(Number);
@@ -636,10 +644,12 @@ function track(){
   for(const [a,b] of BONES2D){ octx.moveTo(img[a].x*overlay.width,img[a].y*overlay.height); octx.lineTo(img[b].x*overlay.width,img[b].y*overlay.height); }
   octx.stroke();
   const world=res.worldLandmarks[0];
-  const step=turn++%(fast?6:3), now=performance.now();
-  if(faceOnly||step===0) readFace(img);
-  else if(step===1) findHands(img,world,'Left');
-  else if(step===2) findHands(img,world,'Right');
+  const now=performance.now();
+  if(lastDetect) fps+=(1000/(now-lastDetect)-fps)*.1;
+  lastDetect=now;
+  // عملية إضافية واحدة على الأكثر في كل إطار
+  if(faceOnly||(faceTrack&&now-lastFaceRun>(fast?250:120))){ lastFaceRun=now; readFace(img); }
+  else if(useHands&&now-lastHandRun>(fast?160:80)){ lastHandRun=now; findHands(img,world,(handSide^=1)?'Left':'Right'); }
   const fresh=S=>seenHand[S]&&now-seenHand[S].t<600?seenHand[S].v:undefined;
   let hands={Left:fresh('Left'),Right:fresh('Right')}, w=world;
   if(mirror){
@@ -649,7 +659,7 @@ function track(){
   }
   const body=solveBody(img,w,hands,1), hasFace=useFace();
   if((body||hasFace) && !recording && !counting)
-    status('تتبّع ✓ الوجه '+(hasFace?'✓':'✗')+' اليدان '+Object.values(hands).filter(Boolean).length+'/2');
+    status('تتبّع ✓ '+Math.round(fps)+' إطار/ث · '+delegateUsed+(hasFace?' · وجه ✓':'')+(useHands?' · يد '+Object.values(hands).filter(Boolean).length:''));
   return true;
 }
 
